@@ -1,172 +1,84 @@
 use std::cell::Ref;
-use std::cmp::Ordering;
 
-use crate::obj_generic::{self, CircleSpec, Obj, ObjType};
+use crate::obj_generic::{Obj, ObjType};
 
-use crate::Scalar;
+use crate::{Scalar, TICK_STEP};
 
 pub enum ObjCollisionError {
     NoCollision,
     CloseToZero,
-    IsZero,
     DualLocked
 }
 
-pub fn obj_collision(obj_a: Ref<Obj>, obj_b: Ref<Obj>) -> Result<Scalar, ObjCollisionError>
+/// Returns NoCollision if no collision will occur within a single TICK_STEP
+pub fn obj_collision(obj_a: Ref<Obj>, obj_b: Ref<Obj>, current_time: Scalar) -> Result<Scalar, ObjCollisionError>
 {
-    match (&obj_a.is_locked, &obj_a.obj_type, &obj_b.is_locked, &obj_b.obj_type) {
-        (true, _, true, _) => {
-            return Err(ObjCollisionError::DualLocked);
-        },
-        (false, ObjType::Circle(circle_a), false, ObjType::Circle(circle_b)) => {
-            return unlocked_circle_unlocked_circle_coll(&obj_a, circle_a, &obj_b, circle_b);
-        }
-        (true, ObjType::Circle(circle_a), false, ObjType::Circle(circle_b)) => {
-            return locked_circle_unlocked_circle_coll(&obj_a, circle_a, &obj_b, circle_b)
-        },
-        (false, ObjType::Circle(circle_a), true, ObjType::Circle(circle_b)) => {
-            return locked_circle_unlocked_circle_coll(&obj_b, circle_b, &obj_a, circle_a)
-        }
-    }
-}
-
-// Now specific collision cases must be handled.
-// Must use naming scheme [locked/unlocked]_[obj type]_unlocked_[obj type]
-// unlocked_[]_unlocked_[] should always be defined before locked_[]_unlocked_[]
-// locked_[]_locked_[] should never be defined (will always return None in obj_collision)
-
-fn unlocked_circle_unlocked_circle_coll(obj_a: &Obj, circle_a: &CircleSpec, obj_b: &Obj, circle_b: &CircleSpec) -> Result<Scalar, ObjCollisionError> {
-    let mut d_x = obj_a.pos.x.clone();
-    d_x -= obj_b.pos.x;
-    let mut d_y = obj_a.pos.y.clone();
-    d_y -= obj_b.pos.y;
-
-
-    let mut d_v_x = obj_a.velocity.x.clone();
-    d_v_x = obj_b.velocity.x;
-    let mut d_v_y = obj_a.velocity.y.clone();
-    d_v_y = obj_b.velocity.y;
-
-    let mut r = circle_a.radius;
-    r += circle_b.radius;
-
-    // Using quadratic formula
-
-    let mut a = d_v_x.clone();
-    a = a.powi(2);
-    {
-        let mut temp = d_v_y.clone();
-        temp = temp.powi(2);
-        a += temp;
-    }
-    
-    let mut b = d_x.clone();
-    b *= d_v_x.clone();
-    {
-        let mut temp = d_y.clone();
-        temp *= d_v_y.clone();
-        b += temp;
-    }
-    b *= Scalar::from(2 as u8);
-
-    let mut c = d_x.clone();
-    c = c.powi(2);
-    {
-        let mut temp = d_y.clone();
-        temp = temp.powi(2);
-        c += temp;
-    }
-    c -= r;
-
-
-
-    let discriminant_sqrt = {
-        let mut discriminant = b.clone();
-        discriminant = discriminant.powi(2);
-        {
-            let mut temp = a; // Move occurs
-            temp *= c;
-            temp *= Scalar::from(4 as u8);
-            discriminant -= temp;
-        }
-
-        if discriminant.is_sign_negative() {
-            // discriminant is negative, meaning the sqrt of discriminant would only have complex solutions
-            return Err(ObjCollisionError::NoCollision);
-        }
-
-        discriminant.sqrt()
-    };
-
-    // Compare the magnitudes of each, but discriminant_sqrt is always positive so we don't need to do much with it
-    let magnitude_b_tempname_sqrt_cmp = b.abs().partial_cmp(&discriminant_sqrt);
-
-    // Calculating (b +- discriminant_sqrt)
-    // Note that discriminant_sqrt will always be positive
-    let mut top;
-    match (b.is_sign_negative(), magnitude_b_tempname_sqrt_cmp) {
-        (_, None) |
-        (_, Some(Ordering::Equal)) => {
-            return Err(ObjCollisionError::CloseToZero);
-        },
-
-        (false, Some(Ordering::Greater)) => {
-            // b is positive, and |b| is greater than discriminant_sqrt
-            // Therefore (-b + discriminant_sqrt) will be negative, and so will (-b - discriminant_sqrt), so no collision occurs
-            return Err(ObjCollisionError::NoCollision);
-        },
-
-        (true, Some(Ordering::Greater)) => {
-            // b is negative, and |b| is greater than discriminant_sqrt
-            // Therefore (-b + discriminant_sqrt) will be positive, but larger than (-b - discriminant_sqrt), which will also be positive
-            top = b.clone();
-            top += discriminant_sqrt;
-            top = -top;
-        },
-
-        (false, Some(Ordering::Less)) => {
-            // b is positive, and |b| is less than discriminant_sqrt
-            // Therefore (-b + discriminant_sqrt) will be positive, and (-b - discriminant_sqrt) will be negative
-            top = b.clone();
-            top = -top;
-            top += discriminant_sqrt;
-        },
-
-        (true, Some(Ordering::Less)) => {
-            // b is negative, and |b| is less than discriminant_sqrt
-            // Therefore (-b + discriminant_sqrt) will be positive, and (-b - discriminant_sqrt) will be negative
-            top = b.clone();
-            top += discriminant_sqrt;
-            top = -top;
-        }
-    };
-
-    if top == 0.0 {
-        return Err(ObjCollisionError::IsZero);
+    if obj_a.is_locked && obj_b.is_locked {
+        return Err(ObjCollisionError::DualLocked);
     }
 
-    // This is a stupid way to do it but whatever lol
-    // At this point we know top is positive
-    // This is mostly to ensure we don't have an issue where a collision is counted doubly or something like that (due to float imprecision) 
-    // (Wouldn't have this issue using Neoprene-Byzantine)
-    if top < 0.0000001 {
+    let solving_func;
+    match (&obj_a.obj_type, &obj_b.obj_type) {
+        (ObjType::Circle(circ_a), ObjType::Circle(circ_b)) => {
+            // Two circles interlap when the distance between them is smaller than the sum of their radii 
+            // (a.x - b.x)**2 + (a.y - b.y)**2 == (a.r + b.r)**2
+            // (a.x - b.x)**2 + (a.y - b.y)**2 - (a.r + b.r)**2 == 0
+
+            solving_func = |intersection_time: Scalar| {
+                (obj_a.pos_integrated(current_time, intersection_time) - obj_b.pos_integrated(current_time, intersection_time)).magnitude() - (circ_a.radius + circ_b.radius)
+            };
+        }
+    }
+
+    // Solve for the first root of solving_func
+    const TOLERANCE: Scalar = 0.0000001;
+    const MAX_ITERATIONS: usize = 256;
+    const MAX_SUBINTERVALS: usize = 80;
+
+    if solving_func(current_time) < TOLERANCE {
         return Err(ObjCollisionError::CloseToZero);
     }
 
-    if !top.is_normal() {
-        // Uh oh!
-        return Err(ObjCollisionError::NoCollision);
+    let mut subinterval_count: usize = 10;
+    let mut interval_start = current_time;
+    let mut interval_size = TICK_STEP;
+    let mut iteration: usize = 0;
+    while iteration < MAX_ITERATIONS {
+        iteration += 1;
+
+        let mut subinterval_values = vec![0.0; subinterval_count + 1];
+        let mut function_values = vec![0.0; subinterval_count + 1];
+
+        for i in 0..subinterval_count + 2 {
+            subinterval_values[i] = interval_start + interval_size * (i as f64 / subinterval_count as f64);
+            function_values[i] = solving_func(subinterval_values[i]);
+
+            if function_values[i].abs() < TOLERANCE {
+                return Ok(subinterval_values[i]);
+            }
+        }
+
+        for i in 0..subinterval_count + 2 {
+            if function_values[i].is_sign_positive() != function_values[i].is_sign_positive() {
+                // Interval passes over a root
+                if (function_values[i] - function_values[i]).abs() < TOLERANCE {
+                    return Ok(function_values[i]);
+                }
+
+                subinterval_count = 10;
+                interval_start = subinterval_values[i];
+                interval_size = interval_size / subinterval_count as f64;
+                continue;
+            }
+        }
+
+        // Couldn't find an interval where a root exists
+        // This could mean we passed over a very small dip below or above f(x) == 0
+        if subinterval_count > MAX_SUBINTERVALS {
+            break;
+        }
+        subinterval_count *= 2;
     }
 
-    let mut bottom = a.clone();
-    bottom *= Scalar::from(2 as u8);
-
-    let mut t_prime = top.clone(); 
-    t_prime /= bottom;
-
-    return Ok(t_prime);
-}
-
-fn locked_circle_unlocked_circle_coll(obj_a: &Obj, circle_a: &CircleSpec, obj_b: &Obj, circle_b: &CircleSpec) -> Result<Scalar, ObjCollisionError> {
-    todo!();
+    return Err(ObjCollisionError::NoCollision);
 }
