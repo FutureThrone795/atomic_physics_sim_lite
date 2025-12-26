@@ -11,6 +11,7 @@ pub struct Obj {
     pub obj_type: ObjType,
     pub accel: Rc<AccelerationHandler>,
     pub is_locked: bool,
+    pub should_collide_with_stage: bool,
 
     pub pos: Vec2d,
     pub velocity: Vec2d,
@@ -44,11 +45,12 @@ impl Obj {
         self.angle += self.angular_velocity * (end_time - start_time);
     }
 
-    pub fn new_circle(radius: Scalar, accel: Rc<AccelerationHandler>, is_locked: bool, pos: Vec2d, velocity: Vec2d, color: (u8, u8, u8)) -> Obj {
+    pub fn new_circle(radius: Scalar, accel: Rc<AccelerationHandler>, is_locked: bool, should_collide_with_stage: bool, pos: Vec2d, velocity: Vec2d, color: (u8, u8, u8)) -> Obj {
         return Obj { 
             obj_type: ObjType::Circle(CircleSpec { radius }), 
             accel, 
             is_locked, 
+            should_collide_with_stage,
 
             pos, 
             velocity, 
